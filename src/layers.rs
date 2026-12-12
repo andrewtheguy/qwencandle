@@ -83,6 +83,7 @@ fn forward_qmatmul(weight: &QMatMul, xs: &Tensor) -> Result<Tensor> {
     match weight {
         QMatMul::QTensor(_) => {
             let xs = to_dtype_if_needed(xs, DType::F32)?;
+            let xs = metal_zero_offset(xs)?;
             weight.forward(&xs)
         }
         QMatMul::Tensor(tensor) => {
@@ -96,10 +97,54 @@ fn forward_qmatmul(weight: &QMatMul, xs: &Tensor) -> Result<Tensor> {
     }
 }
 
+/// Candle 0.10.2's Metal quantized matmul ignores the input's start offset when the
+/// input has more than one row (the `mm` kernel path); the single-row `mv` path is fine.
+/// A contiguous slice such as `x.narrow(0, start, len)` with `start > 0` then reads rows
+/// from the start of the buffer instead. The encoder's windowed attention feeds such
+/// slices to its q/k/v projections, so every 8 s window after the first was computed
+/// from the first window's data. Copy offset inputs into a fresh buffer first.
+fn metal_zero_offset(xs: Tensor) -> Result<Tensor> {
+    if xs.device().is_metal() && xs.layout().start_offset() != 0 {
+        xs.force_contiguous()
+    } else {
+        Ok(xs)
+    }
+}
+
 fn to_dtype_if_needed(xs: &Tensor, dtype: DType) -> Result<Tensor> {
     if xs.dtype() == dtype {
         Ok(xs.clone())
     } else {
         xs.to_dtype(dtype)
+    }
+}
+
+#[cfg(all(test, feature = "metal"))]
+mod tests {
+    use super::*;
+    use candle_core::{
+        quantized::{GgmlDType, QTensor},
+        Device,
+    };
+
+    /// A row slice with a non-zero start offset must give the same result as the
+    /// same rows copied into a fresh buffer (offset 0).
+    #[test]
+    fn metal_qmatmul_handles_offset_slice() -> Result<()> {
+        let Ok(metal) = Device::new_metal(0) else {
+            return Ok(());
+        };
+        let (k, n, rows) = (256, 64, 32);
+        let w = Tensor::randn(0f32, 1.0, (n, k), &metal)?;
+        let x = Tensor::randn(0f32, 1.0, (rows, k), &metal)?;
+        let q = QMatMul::from_qtensor(QTensor::quantize(&w, GgmlDType::Q8_0)?)?;
+        for (start, len) in [(0, 8), (16, 8), (31, 1)] {
+            let slice = x.narrow(0, start, len)?;
+            let expected = q.forward(&slice.force_contiguous()?)?;
+            let got = forward_qmatmul(&q, &slice)?;
+            let diff = (expected - got)?.abs()?.max_all()?.to_scalar::<f32>()?;
+            assert_eq!(diff, 0.0, "narrow({start}, {len}): max diff {diff}");
+        }
+        Ok(())
     }
 }
