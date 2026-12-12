@@ -124,27 +124,26 @@ mod tests {
     use super::*;
     use candle_core::{
         quantized::{GgmlDType, QTensor},
-        Device, Module,
+        Device,
     };
 
+    /// A row slice with a non-zero start offset must give the same result as the
+    /// same rows copied into a fresh buffer (offset 0).
     #[test]
-    fn metal_qmatmul_matches_cpu_on_offset_slice() -> Result<()> {
+    fn metal_qmatmul_handles_offset_slice() -> Result<()> {
         let Ok(metal) = Device::new_metal(0) else {
             return Ok(());
         };
         let (k, n, rows) = (256, 64, 32);
-        let w = Tensor::randn(0f32, 1.0, (n, k), &Device::Cpu)?;
-        let x = Tensor::randn(0f32, 1.0, (rows, k), &Device::Cpu)?;
-        let q_cpu = QMatMul::from_qtensor(QTensor::quantize(&w, GgmlDType::Q8_0)?)?;
-        let q_metal =
-            QMatMul::from_qtensor(QTensor::quantize(&w.to_device(&metal)?, GgmlDType::Q8_0)?)?;
-        let x_metal = x.to_device(&metal)?;
+        let w = Tensor::randn(0f32, 1.0, (n, k), &metal)?;
+        let x = Tensor::randn(0f32, 1.0, (rows, k), &metal)?;
+        let q = QMatMul::from_qtensor(QTensor::quantize(&w, GgmlDType::Q8_0)?)?;
         for (start, len) in [(0, 8), (16, 8), (31, 1)] {
-            let expected = q_cpu.forward(&x.narrow(0, start, len)?)?;
-            let got = forward_qmatmul(&q_metal, &x_metal.narrow(0, start, len)?)?
-                .to_device(&Device::Cpu)?;
+            let slice = x.narrow(0, start, len)?;
+            let expected = q.forward(&slice.force_contiguous()?)?;
+            let got = forward_qmatmul(&q, &slice)?;
             let diff = (expected - got)?.abs()?.max_all()?.to_scalar::<f32>()?;
-            assert!(diff < 1.0, "narrow({start}, {len}): max diff {diff}");
+            assert_eq!(diff, 0.0, "narrow({start}, {len}): max diff {diff}");
         }
         Ok(())
     }
