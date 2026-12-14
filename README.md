@@ -224,6 +224,40 @@ Or with uv:
 uv pip install --extra-index-url https://andrewtheguy.github.io/qwencandle/simple/ qwencandle==VERSION
 ```
 
+The Linux wheels are `manylinux_2_28` (glibc 2.28 or newer): x86_64 with MKL, and aarch64. They run on the CPU only.
+
+#### CUDA (Linux x86_64)
+
+A separate CUDA 13 build, version `VERSION+cu130`, is served from its own index, `cu130/simple/`:
+
+```
+uv pip install --extra-index-url https://andrewtheguy.github.io/qwencandle/cu130/simple/ qwencandle==VERSION
+```
+
+- It needs an NVIDIA driver for CUDA 13 (580 or newer); without one it fails to import.
+- cuBLAS and cuRAND come from the `nvidia-cublas` and `nvidia-curand` wheels it depends on.
+- Its kernels are PTX for compute capability 7.5, JIT-compiled on first use for newer GPUs (cached in `~/.nv/ComputeCache`).
+
+In a uv project, take it from the CUDA index on Linux x86_64 only, like PyTorch:
+
+```toml
+[[tool.uv.index]]
+name = "qwencandle"
+url = "https://andrewtheguy.github.io/qwencandle/simple/"
+explicit = true
+
+[[tool.uv.index]]
+name = "qwencandle-cu130"
+url = "https://andrewtheguy.github.io/qwencandle/cu130/simple/"
+explicit = true
+
+[tool.uv.sources]
+qwencandle = [
+  { index = "qwencandle-cu130", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+  { index = "qwencandle", marker = "sys_platform != 'linux' or platform_machine != 'x86_64'" },
+]
+```
+
 ### Install from source
 
 ```
@@ -243,6 +277,8 @@ With Intel MKL BLAS (Linux x86_64):
 ```
 maturin develop --release --features mkl
 ```
+
+The release wheels for Linux are built by `scripts/build-linux-wheel.sh cpu|cuda`, inside a `quay.io/pypa/manylinux_2_28_*` container (see the script for what the CUDA build installs and sets).
 
 ### Usage
 
