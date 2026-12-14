@@ -22,28 +22,38 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Generate PEP 503 package index
+      - name: Generate PEP 503 package indexes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+        # simple/ lists the plain wheels. A wheel with a local version such as
+        # 0.0.13+cu130 goes only to its own cu130/simple/: listed together,
+        # the local version sorts higher and would be picked everywhere.
         run: |
-          mkdir -p _pages/simple/qwencandle
-
-          {
-            echo '<!DOCTYPE html><html><body>'
-            gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' | while read -r tag; do
-              gh release view "$tag" --json assets --jq '.assets[] | select(.name | endswith(".whl")) | .name' | while read -r name; do
-                echo "<a href=\"https://github.com/${GH_REPO}/releases/download/${tag}/${name}\">${name}</a><br>"
-              done
+          gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' | while read -r tag; do
+            gh release view "$tag" --json assets --jq '.assets[] | select(.name | endswith(".whl")) | .name' | while read -r name; do
+              version=$(echo "$name" | cut -d- -f2)
+              case "$version" in
+                *+*) index="${version#*+}/simple" ;;
+                *) index=simple ;;
+              esac
+              echo "$index https://github.com/${GH_REPO}/releases/download/${tag}/${name} $name"
             done
-            echo '</body></html>'
-          } > _pages/simple/qwencandle/index.html
+          done > wheels.txt
 
-          cat > _pages/simple/index.html <<'HTML'
-          <!DOCTYPE html><html><body>
-          <a href="qwencandle/">qwencandle</a>
-          </body></html>
-          HTML
+          for index in $(cut -d' ' -f1 wheels.txt | sort -u) simple; do
+            mkdir -p "_pages/$index/qwencandle"
+            {
+              echo '<!DOCTYPE html><html><body>'
+              awk -v i="$index" '$1 == i { printf "<a href=\"%s\">%s</a><br>\n", $2, $3 }' wheels.txt
+              echo '</body></html>'
+            } > "_pages/$index/qwencandle/index.html"
+            {
+              echo '<!DOCTYPE html><html><body>'
+              echo '<a href="qwencandle/">qwencandle</a>'
+              echo '</body></html>'
+            } > "_pages/$index/index.html"
+          done
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

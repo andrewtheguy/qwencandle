@@ -79,51 +79,7 @@ jobs:
 
   build-wheel:
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runs-on: ubuntu-latest
-            extra-features: "mkl"
-          - arch: arm64
-            runs-on: ubuntu-24.04-arm
-            extra-features: ""
-          - arch: arm64
-            runs-on: macos-latest
-            extra-features: "metal,accelerate"
-          - arch: amd64
-            runs-on: windows-latest
-            extra-features: "mkl"
-
-    runs-on: ${{ matrix.runs-on }}
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install release build dependencies
-        run: python -m pip install --upgrade pip numpy maturin
-
-      - name: Build wheel
-        env:
-          PYO3_PYTHON: python
-        run: maturin build --release --features python${{ matrix.extra-features && format(',{0}', matrix.extra-features) || '' }} -o dist
-
-      - name: Upload wheel artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: python-wheel-${{ runner.os }}-${{ matrix.arch }}-py312
-          path: dist/*.whl
-          if-no-files-found: error
+    uses: ./.github/workflows/build-wheels.yml
 
   create-release:
     needs: [prepare, build-wheel]
