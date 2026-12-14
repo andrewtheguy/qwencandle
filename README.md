@@ -234,7 +234,7 @@ A separate CUDA 13 build, version `VERSION+cu130`, is served from its own index,
 uv pip install --extra-index-url https://andrewtheguy.github.io/qwencandle/cu130/simple/ qwencandle==VERSION
 ```
 
-- It needs an NVIDIA driver for CUDA 13 (580 or newer); without one it fails to import.
+- It uses the GPU with an NVIDIA driver for CUDA 13 (580 or newer). It loads CUDA on first use, so without a driver it still imports: `is_cuda_available()` is False and it runs on the CPU (without MKL), like PyTorch's CUDA wheels.
 - cuBLAS and cuRAND come from the `nvidia-cublas` and `nvidia-curand` wheels it depends on.
 - Its kernels are PTX for compute capability 7.5, JIT-compiled on first use for newer GPUs (cached in `~/.nv/ComputeCache`).
 

@@ -47,7 +47,35 @@ pub use gguf::{
 /// Returns true if CUDA support was compiled in and a CUDA device can be created.
 /// Analogous to `torch.cuda.is_available()`.
 pub fn is_cuda_available() -> bool {
-    candle_core::utils::cuda_is_available() && Device::new_cuda(0).is_ok()
+    new_cuda_device().is_ok()
+}
+
+/// Create CUDA device 0, or an error when CUDA is not compiled in or not usable.
+///
+/// The CUDA wheels load the CUDA libraries at runtime (cudarc's dynamic-loading),
+/// so they import on machines without an NVIDIA driver. There cudarc panics on
+/// first use instead of returning an error; that panic becomes an error here,
+/// without printing it. The panic hook is process-wide, so a panic on another
+/// thread during this call is not printed either.
+fn new_cuda_device() -> Result<Device> {
+    if !candle_core::utils::cuda_is_available() {
+        bail!("CUDA support not compiled. Rebuild with --features cuda");
+    }
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let created = std::panic::catch_unwind(|| Device::new_cuda(0));
+    std::panic::set_hook(hook);
+    match created {
+        Ok(device) => Ok(device?),
+        Err(panic) => {
+            let msg = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("unknown error");
+            bail!("CUDA is not available: {msg}")
+        }
+    }
 }
 
 /// Returns true if Metal/MPS support was compiled in and a Metal device can be created.
@@ -58,8 +86,8 @@ pub fn is_metal_available() -> bool {
 
 /// Select the best available device: CUDA > Metal > CPU.
 pub fn best_device() -> Result<Device> {
-    if is_cuda_available() {
-        return Ok(Device::new_cuda(0)?);
+    if let Ok(device) = new_cuda_device() {
+        return Ok(device);
     }
     if is_metal_available() {
         return Ok(Device::new_metal(0)?);
@@ -77,12 +105,7 @@ pub fn parse_device(s: &str) -> Result<Device> {
             }
             Ok(Device::new_metal(0)?)
         }
-        "cuda" => {
-            if !candle_core::utils::cuda_is_available() {
-                bail!("CUDA support not compiled. Rebuild with --features cuda");
-            }
-            Ok(Device::new_cuda(0)?)
-        }
+        "cuda" => new_cuda_device(),
         _ => bail!("Unknown device: {}. Supported: cpu, metal, cuda", s),
     }
 }

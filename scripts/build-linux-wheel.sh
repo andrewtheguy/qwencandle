@@ -6,11 +6,12 @@
 #   scripts/build-linux-wheel.sh cpu    # x86_64: +mkl; aarch64: plain CPU
 #   scripts/build-linux-wheel.sh cuda   # x86_64 only: +cuda, version X+cu130
 #
-# The CUDA wheel links the CUDA 13 driver, cuBLAS and cuRAND dynamically. It
-# finds them through an rpath into the nvidia-* pip wheels it depends on
-# (site-packages/nvidia/cu13/lib) and the driver's libcuda.so.1, so
-# it imports only on a machine with an NVIDIA driver for CUDA 13 (>= 580). Its
-# kernels are PTX for compute capability 7.5, JIT-compiled for newer GPUs.
+# The CUDA wheel opens the CUDA 13 driver, cuBLAS and cuRAND at runtime, on
+# first use: cuBLAS and cuRAND through an rpath into the nvidia-* pip wheels it
+# depends on (site-packages/nvidia/cu13/lib), the driver's libcuda.so.1 from the
+# system. So it imports anywhere; without an NVIDIA driver for CUDA 13 (>= 580)
+# is_cuda_available() is False and it runs on the CPU. Its kernels are PTX for
+# compute capability 7.5, JIT-compiled for newer GPUs.
 set -euo pipefail
 
 variant=${1:?usage: $0 cpu|cuda}
@@ -38,13 +39,37 @@ cuda)
         "cuda-nvrtc-devel-$cuda" "libcublas-devel-$cuda" "libcurand-devel-$cuda"
     export CUDA_PATH=/usr/local/cuda PATH="/usr/local/cuda/bin:$PATH"
     export CUDA_COMPUTE_CAP=75  # no GPU to detect it from; T4 and newer
-    export RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN/../nvidia/cu13/lib'
+    # candle asks to link cudart, which the linker then drops as unused; cudarc's
+    # dynamic-linking used to add this search path for it.
+    export RUSTFLAGS='-L /usr/local/cuda/lib64 -C link-arg=-Wl,-rpath,$ORIGIN/../nvidia/cu13/lib'
     features=python,cuda
+
+    # Files changed for this build only; put back on exit.
+    if [ -e .cargo/config.toml ]; then
+        echo ".cargo/config.toml exists; the cuda build would overwrite it" >&2
+        exit 1
+    fi
+    backup=$(mktemp -d)
+    cp pyproject.toml Cargo.lock "$backup/"
+    trap 'cp "$backup/pyproject.toml" "$backup/Cargo.lock" .; rm -f .cargo/config.toml; rmdir .cargo 2>/dev/null || true' EXIT
+
+    # candle-core turns on cudarc's dynamic-linking, which makes libcuda.so.1 a
+    # load-time dependency: without an NVIDIA driver the wheel would not even
+    # import. Build against a copy of the same candle-core with cudarc's
+    # dynamic-loading instead (the two cannot be combined).
+    candle=$(awk '/^name = "candle-core"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+    candle_src="$backup/candle-core-$candle"
+    curl -sSfL "https://static.crates.io/crates/candle-core/candle-core-$candle.crate" | tar xz -C "$backup"
+    grep -q '"dynamic-linking",' "$candle_src/Cargo.toml" || {
+        echo "candle-core $candle no longer enables cudarc dynamic-linking; update this script" >&2
+        exit 1
+    }
+    sed -i 's/"dynamic-linking",/"dynamic-loading",/' "$candle_src/Cargo.toml"
+    mkdir -p .cargo
+    printf '[patch.crates-io]\ncandle-core = { path = "%s" }\n' "$candle_src" > .cargo/config.toml
+
     # A local version keeps it apart from the CPU wheel (the index serves it
     # from a separate cu130/ path), and the CUDA libraries come from pip.
-    # pyproject.toml is edited for this build only.
-    cp pyproject.toml "${TMPDIR:-/tmp}/pyproject.toml.orig"
-    trap 'mv "${TMPDIR:-/tmp}/pyproject.toml.orig" pyproject.toml' EXIT
     "$python" - <<'PY'
 import pathlib, re
 p = pathlib.Path("pyproject.toml")
@@ -56,10 +81,6 @@ s, n = re.subn(r'^dependencies = \["numpy>=1\.26"\]$', f"dependencies = [{deps}]
 assert n == 1, "dependencies not found"
 p.write_text(s)
 PY
-    # repair would copy the CUDA libraries into the wheel; they come from the
-    # driver and the nvidia-* wheels instead. The manylinux_2_28 container
-    # keeps the glibc requirement at 2.28 without it.
-    args+=(--auditwheel skip)
     ;;
 *)
     echo "unknown variant: $variant" >&2
