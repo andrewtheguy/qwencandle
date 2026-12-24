@@ -2,6 +2,14 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Runner for the macOS wheel: the self-hosted macvm runner, or GitHub's macos-latest when it is down or for a run from a branch other than main"
+        type: choice
+        options:
+          - macvm
+          - macos-latest
+        default: macvm
 
 permissions:
   contents: write
@@ -80,6 +88,8 @@ jobs:
   build-wheel:
     needs: prepare
     uses: ./.github/workflows/build-wheels.yml
+    with:
+      mac_runner: ${{ inputs.mac_runner }}
 
   create-release:
     needs: [prepare, build-wheel]

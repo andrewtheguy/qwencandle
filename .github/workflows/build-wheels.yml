@@ -1,9 +1,23 @@
 name: Build wheels
 
-# Called by release.yml; also runs on pull requests that change the build, so
-# the wheels can be checked without making a release.
+# Called by release.yml; also runs on pull requests that change the build, and
+# by hand, so the wheels can be checked without making a release.
 on:
   workflow_call:
+    inputs:
+      mac_runner:
+        description: "Runner for the macOS wheel: macvm (self-hosted) or macos-latest"
+        type: string
+        default: macos-latest
+  workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Runner for the macOS wheel: the self-hosted macvm runner, or GitHub's macos-latest when it is down or for a run from a branch other than main"
+        type: choice
+        options:
+          - macvm
+          - macos-latest
+        default: macvm
   pull_request:
     paths:
       - Cargo.toml
@@ -55,8 +69,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # release.yml picks the runner. The organization's macvm runner group
+          # takes only this file as it is on main, so a pull request (which has
+          # no input) and a prerelease from another branch use macos-latest.
           - arch: arm64
-            runs-on: macos-latest
+            runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
             extra-features: "metal,accelerate"
           - arch: amd64
             runs-on: windows-latest
@@ -69,12 +86,37 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python
+        if: runner.environment == 'github-hosted'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      - name: Set up Python (self-hosted runner)
+        # A venv on the Mac's own python3, in the job's temp dir, which the
+        # runner empties: nothing is installed on the Mac itself.
+        if: runner.environment == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+
+      - name: Restore the cargo target dir (self-hosted runner, restic)
+        # GitHub's cache is unreliable on a self-hosted runner, and GitHub's
+        # runners cannot reach the LAN restic repository: devtools'
+        # claude/github-runners.md, "Build cache".
+        if: runner.environment == 'self-hosted'
+        run: gha-cargo-cache restore wheel-macos-${{ matrix.arch }}
+
+      # The self-hosted Macs run different macOS and Xcode versions, and
+      # GitHub's macos-latest moves; pin the floor so the wheel stays
+      # macosx_11_0 on all of them.
+      - name: Pin the minimum macOS version
+        if: runner.os == 'macOS'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
 
       - name: Install release build dependencies
         run: python -m pip install --upgrade pip numpy maturin
@@ -83,6 +125,10 @@ jobs:
         env:
           PYO3_PYTHON: python
         run: maturin build --release --features python,${{ matrix.extra-features }} -o dist
+
+      - name: Save the cargo target dir (self-hosted runner, restic)
+        if: success() && runner.environment == 'self-hosted'
+        run: gha-cargo-cache save wheel-macos-${{ matrix.arch }}
 
       - name: Upload wheel artifact
         uses: actions/upload-artifact@v4
